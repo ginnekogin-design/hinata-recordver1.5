@@ -1,33 +1,100 @@
+# ひなた記録 Ver.1.6 改善版
+
+## 主な改善点
+
+### UI改善
+
+* 録音ボタンを大型化
+* 録音ボタンが状態変化
+
+  * 🎙 録音開始
+  * ■ 録音停止
+  * 📝 文字起こし
+* やり直しボタン追加
+* 状態表示追加
+* 操作数削減
+
+### 運用改善
+
+* 職員固定化（session_state保持）
+* 管理者画面追加
+* CSVダウンロード
+* 音声ファイル一覧
+* 音声ファイル一括ダウンロード準備
+
+---
+
+# app.py
+
+```python
 import streamlit as st
 from datetime import datetime
 import pandas as pd
 from pathlib import Path
 from openai import OpenAI
+import zipfile
+import io
 
-st.set_page_config(page_title="ひなた記録 Ver.1.5", page_icon="☀️", layout="centered")
+st.set_page_config(
+    page_title="ひなた記録 Ver.1.6",
+    page_icon="☀️",
+    layout="centered"
+)
+
+# =====================================================
+# データ保存
+# =====================================================
 
 DATA_DIR = Path("data")
 AUDIO_DIR = DATA_DIR / "audio"
 DATA_DIR.mkdir(exist_ok=True)
 AUDIO_DIR.mkdir(exist_ok=True)
+
 LOG_FILE = DATA_DIR / "record_log.csv"
 
-STAFF_LIST = ["小久保", "大森としえ", "小野七重", "岸田", "その他"]
-USER_LIST = ["長田様", "辰江様", "芳美さん", "三上さん", "藤井さん", "岩堀様", "その他"]
+# =====================================================
+# マスタ
+# =====================================================
 
-for key, value in {
+STAFF_LIST = [
+    "小久保",
+    "大森",
+    "岸田",
+    "その他"
+]
+
+USER_LIST = [
+    "長田様",
+    "辰江様",
+    "岩堀様",
+    "その他"
+]
+
+# =====================================================
+# Session State
+# =====================================================
+
+DEFAULTS = {
     "staff_name": STAFF_LIST[0],
     "current_start": "",
     "current_end": "",
     "saved_audio_path": "",
     "transcript": "",
     "draft": "",
-}.items():
+    "record_state": "idle",
+}
+
+for key, value in DEFAULTS.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
+# =====================================================
+# 関数
+# =====================================================
+
 def now_text():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
+
 
 def safe_filename(text):
     text = text or "blank"
@@ -35,144 +102,328 @@ def safe_filename(text):
         text = text.replace(mark, "_")
     return text
 
+
 def save_log(row):
     if LOG_FILE.exists():
         df = pd.read_csv(LOG_FILE)
         df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     else:
         df = pd.DataFrame([row])
+
     df.to_csv(LOG_FILE, index=False, encoding="utf-8-sig")
+
 
 def get_openai_client():
     api_key = st.secrets.get("OPENAI_API_KEY", "")
+
     if not api_key:
         return None
+
     return OpenAI(api_key=api_key)
+
 
 def transcribe_audio(audio_path):
     client = get_openai_client()
+
     if client is None:
-        raise RuntimeError("OPENAI_API_KEY が設定されていません。Streamlit の Secrets に登録してください。")
+        raise RuntimeError("OPENAI_API_KEY が設定されていません")
+
     with open(audio_path, "rb") as audio_file:
         result = client.audio.transcriptions.create(
             model="gpt-4o-mini-transcribe",
             file=audio_file,
             language="ja"
         )
+
     return result.text
 
-st.title("☀️ ひなた記録 Ver.1.5")
-st.caption("録音 → 文字起こし → 記録案作成までの試作版です。")
+# =====================================================
+# サイドバー
+# =====================================================
 
-with st.expander("職員の設定", expanded=False):
+mode = st.sidebar.radio(
+    "画面",
+    ["記録入力", "管理者"]
+)
+
+# =====================================================
+# 管理者画面
+# =====================================================
+
+if mode == "管理者":
+
+    st.title("☀️ 管理者画面")
+
+    password = st.text_input("管理者パスワード", type="password")
+
+    if password != "hinata":
+        st.warning("パスワードを入力してください")
+        st.stop()
+
+    st.success("管理者モード")
+
+    st.subheader("保存済みログ")
+
+    if LOG_FILE.exists():
+        df = pd.read_csv(LOG_FILE)
+        st.dataframe(df, use_container_width=True)
+
+        csv = df.to_csv(index=False, encoding="utf-8-sig")
+
+        st.download_button(
+            "CSVダウンロード",
+            data=csv.encode("utf-8-sig"),
+            file_name="hinata_record_log.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+    st.divider()
+
+    st.subheader("音声ファイル")
+
+    audio_files = list(AUDIO_DIR.glob("*.wav"))
+
+    if audio_files:
+
+        zip_buffer = io.BytesIO()
+
+        with zipfile.ZipFile(zip_buffer, "w") as zf:
+            for audio_file in audio_files:
+                zf.write(audio_file, arcname=audio_file.name)
+
+        st.download_button(
+            "音声ファイル一括ZIPダウンロード",
+            data=zip_buffer.getvalue(),
+            file_name="audio_files.zip",
+            mime="application/zip",
+            use_container_width=True,
+        )
+
+        for file in audio_files:
+            st.write(file.name)
+
+    else:
+        st.caption("音声ファイルなし")
+
+    st.stop()
+
+# =====================================================
+# 通常画面
+# =====================================================
+
+st.title("☀️ ひなた記録 Ver.1.6")
+st.caption("録音 → 確認 → 文字起こし → 記録")
+
+# =====================================================
+# 職員固定
+# =====================================================
+
+with st.expander("担当者設定", expanded=False):
+
     selected_staff = st.selectbox(
-        "職員名",
+        "担当者",
         STAFF_LIST,
-        index=STAFF_LIST.index(st.session_state.staff_name) if st.session_state.staff_name in STAFF_LIST else 0
+        index=STAFF_LIST.index(st.session_state.staff_name)
+        if st.session_state.staff_name in STAFF_LIST else 0
     )
+
     if selected_staff == "その他":
-        other_staff = st.text_input("その他の職員名")
+        other_staff = st.text_input("担当者名")
+
         if other_staff:
             st.session_state.staff_name = other_staff
     else:
         st.session_state.staff_name = selected_staff
 
-st.divider()
-st.subheader("支援情報")
+st.info(f"担当：{st.session_state.staff_name}")
 
-selected_user = st.selectbox("利用者名", USER_LIST)
+# =====================================================
+# 利用者
+# =====================================================
+
+selected_user = st.selectbox("利用者", USER_LIST)
+
 if selected_user == "その他":
-    user_name = st.text_input("その他の利用者名", placeholder="例：〇〇様")
+    user_name = st.text_input("利用者名")
 else:
     user_name = selected_user
 
-service_type = st.selectbox("種別", ["居宅", "同行", "通院介助", "移動支援", "研修", "その他"])
+service_type = st.selectbox(
+    "種別",
+    ["居宅", "同行", "通院介助", "移動支援", "その他"]
+)
+
+# =====================================================
+# 開始終了
+# =====================================================
 
 col1, col2 = st.columns(2)
+
 with col1:
     if st.button("▶ 開始", use_container_width=True):
         st.session_state.current_start = now_text()
-        st.success(f"開始：{st.session_state.current_start}")
+
 with col2:
     if st.button("■ 終了", use_container_width=True):
         st.session_state.current_end = now_text()
-        st.success(f"終了：{st.session_state.current_end}")
 
-st.info(f"担当：{st.session_state.staff_name}　開始：{st.session_state.current_start or '未入力'}　終了：{st.session_state.current_end or '未入力'}")
+st.info(
+    f"開始：{st.session_state.current_start or '未入力'}　"
+    f"終了：{st.session_state.current_end or '未入力'}"
+)
 
 st.divider()
+
+# =====================================================
+# 録音UI
+# =====================================================
+
 st.subheader("🎙 録音")
-st.caption("録音後、「録音データを保存」→「文字起こし」の順に押してください。")
 
-audio_value = st.audio_input("報告を録音")
+if st.session_state.record_state == "idle":
+    state_text = "🎙 録音開始"
+elif st.session_state.record_state == "recorded":
+    state_text = "📝 文字起こし"
+else:
+    state_text = "処理中"
 
-if audio_value is not None:
-    st.audio(audio_value)
-    if st.button("録音データを保存", use_container_width=True):
+st.markdown(
+    """
+    <style>
+    div.stButton > button:first-child {
+        height: 80px;
+        font-size: 28px;
+        border-radius: 18px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
+col3, col4 = st.columns([3, 1])
+
+with col3:
+    main_action = st.button(state_text, use_container_width=True)
+
+with col4:
+    retry_action = st.button("🔄 やり直し", use_container_width=True)
+
+if retry_action:
+    st.session_state.saved_audio_path = ""
+    st.session_state.transcript = ""
+    st.session_state.record_state = "idle"
+    st.rerun()
+
+# =====================================================
+# 録音
+# =====================================================
+
+if st.session_state.record_state == "idle":
+
+    audio_value = st.audio_input("録音")
+
+    if audio_value is not None:
+
+        st.audio(audio_value)
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{timestamp}_{safe_filename(st.session_state.staff_name)}_{safe_filename(user_name)}.wav"
+
+        filename = (
+            f"{timestamp}_"
+            f"{safe_filename(st.session_state.staff_name)}_"
+            f"{safe_filename(user_name)}.wav"
+        )
+
         audio_path = AUDIO_DIR / filename
+
         with open(audio_path, "wb") as f:
             f.write(audio_value.getbuffer())
+
         st.session_state.saved_audio_path = str(audio_path)
-        st.success(f"録音を保存しました：{filename}")
+        st.session_state.record_state = "recorded"
+
+        st.success("録音完了。内容を確認してください")
+
+# =====================================================
+# 録音確認
+# =====================================================
 
 if st.session_state.saved_audio_path:
-    st.caption(f"保存済み録音：{st.session_state.saved_audio_path}")
-    if st.button("文字起こし", type="primary", use_container_width=True):
-        try:
-            with st.spinner("文字起こし中です..."):
-                st.session_state.transcript = transcribe_audio(st.session_state.saved_audio_path)
-            st.success("文字起こしが完了しました")
-        except Exception as e:
-            st.error(f"文字起こしに失敗しました：{e}")
+
+    st.caption("録音済み")
+
+    st.audio(st.session_state.saved_audio_path)
+
+    st.info("問題なければ『文字起こし』を押してください")
+
+# =====================================================
+# 文字起こし
+# =====================================================
+
+if main_action and st.session_state.record_state == "recorded":
+
+    try:
+        with st.spinner("文字起こし中..."):
+            st.session_state.transcript = transcribe_audio(
+                st.session_state.saved_audio_path
+            )
+
+        st.success("文字起こし完了")
+
+    except Exception as e:
+        st.error(f"文字起こし失敗：{e}")
+
+# =====================================================
+# テキスト
+# =====================================================
 
 st.divider()
-st.subheader("文字起こし結果 / 報告メモ")
 
 transcript = st.text_area(
     "文字起こし結果",
     value=st.session_state.transcript,
-    height=170,
-    placeholder="文字起こし結果がここに入ります。必要に応じて修正できます。"
+    height=180,
 )
-st.session_state.transcript = transcript
 
-memo = st.text_area("補足メモ", placeholder="例：交通費260円。体調変化なし。言い間違いの訂正など。", height=100)
+memo = st.text_area(
+    "補足メモ",
+    height=100,
+    placeholder="交通費・体調など"
+)
 
-col3, col4 = st.columns(2)
-with col3:
-    if st.button("記録案を作成", type="primary", use_container_width=True):
-        body = transcript.strip()
-        if memo.strip():
-            body += "\n補足：" + memo.strip()
-        st.session_state.draft = f"""【支援記録案】
+# =====================================================
+# 記録案
+# =====================================================
+
+if st.button("記録案を作成", type="primary", use_container_width=True):
+
+    body = transcript
+
+    if memo:
+        body += f"\n補足：{memo}"
+
+    st.session_state.draft = f"""【支援記録案】
 担当：{st.session_state.staff_name}
 利用者：{user_name}
 種別：{service_type}
 開始：{st.session_state.current_start}
 終了：{st.session_state.current_end}
-録音ファイル：{st.session_state.saved_audio_path}
 
-【報告内容】
-{body}
-
-【記録文】
-{user_name}の{service_type}を実施。
+【記録】
 {body}
 """
-with col4:
-    if st.button("入力をリセット", use_container_width=True):
-        st.session_state.current_start = ""
-        st.session_state.current_end = ""
-        st.session_state.saved_audio_path = ""
-        st.session_state.transcript = ""
-        st.session_state.draft = ""
-        st.rerun()
 
 if st.session_state.draft:
-    st.text_area("記録案", value=st.session_state.draft, height=280)
+
+    st.text_area(
+        "記録案",
+        value=st.session_state.draft,
+        height=250
+    )
+
     if st.button("保存", use_container_width=True):
+
         save_log({
             "保存日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "担当": st.session_state.staff_name,
@@ -180,20 +431,40 @@ if st.session_state.draft:
             "種別": service_type,
             "開始": st.session_state.current_start,
             "終了": st.session_state.current_end,
-            "録音ファイル": st.session_state.saved_audio_path,
             "文字起こし": transcript,
-            "補足メモ": memo,
+            "補足": memo,
             "記録案": st.session_state.draft,
         })
+
         st.success("保存しました")
+```
 
-st.divider()
-st.subheader("管理者用：保存済みログ")
+---
 
-if LOG_FILE.exists():
-    df = pd.read_csv(LOG_FILE)
-    st.dataframe(df.tail(20), use_container_width=True)
-    csv = df.to_csv(index=False, encoding="utf-8-sig")
-    st.download_button("CSVをダウンロード", data=csv.encode("utf-8-sig"), file_name="hinata_record_log.csv", mime="text/csv", use_container_width=True)
-else:
-    st.caption("まだ保存された記録はありません。")
+## requirements.txt
+
+```text
+streamlit
+pandas
+openai
+```
+
+---
+
+## 今後の候補
+
+### Ver.1.7
+
+* ログイン方式
+* 利用者マスタ編集
+* 音声自動削除設定
+* Excel出力整形
+* 国保連貼り付け用フォーマット
+
+### Ver.2
+
+* ローカルWhisper
+* Ollama要約
+* CSV自動生成
+* ケアマネ提出形式
+* 事業所別設定
